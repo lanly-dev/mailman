@@ -1,0 +1,47 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Mailman</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px system-ui;display:grid;grid-template-columns:230px 340px 1fr;height:100vh}
+section{overflow:auto;border-right:1px solid #ddd;padding:8px}
+.item{padding:6px;border-bottom:1px solid #eee;cursor:pointer}.item:hover,.sel{background:#eef}
+.unseen{font-weight:bold}.small{color:#666;font-size:12px}
+input,select,textarea,button{font:inherit;margin:2px 0;width:100%}button{width:auto;cursor:pointer}
+iframe{width:100%;height:60vh;border:1px solid #ddd}
+</style></head><body>
+<section id="side">
+  <b>Accounts</b><div id="accounts"></div>
+  <details><summary>Add account</summary>
+    <select id="prov"><option value="gmail">Gmail (app password)</option><option value="outlook">Outlook (app password)</option><option value="proton">Proton (Bridge)</option></select>
+    <input id="email" placeholder="email"><input id="pw" type="password" placeholder="app / Bridge password">
+    <button onclick="addAcc()">Add</button>
+  </details>
+  <input id="q" placeholder="Search folder (Enter)" onkeydown="if(event.key==='Enter')openFolder(folder)"><b>Folders</b><div id="folders"></div>
+  <div class="item" onclick="showArchive()"><b>📦 Local archive</b></div>
+  <button onclick="compose()">Compose</button>
+</section>
+<section id="list"></section>
+<section id="view">Select a message</section>
+<script>
+let acc=null,folder='INBOX',cur=null;
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function api(u,o){const r=await fetch(u,o&&{method:o.method,headers:{'Content-Type':'application/json'},body:JSON.stringify(o.body)});const j=await r.json();if(!r.ok)throw new Error(j.error);return j}
+const guard=f=>async(...a)=>{try{return await f(...a)}catch(e){alert(e.message)}};
+async function loadAccs(){const a=await api('/api/accounts');$('accounts').innerHTML=a.map(x=>`<div class="item ${acc==x.id?'sel':''}" onclick="pick('${x.id}')">${esc(x.email)} <span class="small">${x.provider}</span> <a href="#" onclick="event.stopPropagation();del('${x.id}')">✕</a></div>`).join('')}
+const addAcc=guard(async()=>{await api('/api/accounts',{method:'POST',body:{provider:$('prov').value,email:$('email').value,password:$('pw').value}});$('pw').value='';loadAccs()});
+const del=guard(async id=>{await api('/api/accounts/'+id,{method:'DELETE'});if(acc==id){acc=null;$('folders').innerHTML=$('list').innerHTML=''}loadAccs()});
+const pick=guard(async id=>{acc=id;folder='INBOX';loadAccs();const f=await api(`/api/accounts/${id}/folders`);$('folders').innerHTML=f.map(x=>`<div class="item" onclick="openFolder(this.dataset.p)" data-p="${esc(x.path)}">${esc(x.name)}</div>`).join('');openFolder('INBOX')});
+const openFolder=guard(async p=>{folder=p;$('list').textContent='Loading…';const m=await api(`/api/accounts/${acc}/messages?folder=${encodeURIComponent(p)}&q=${encodeURIComponent($('q').value)}`);
+ $('list').innerHTML=m.map(x=>`<div class="item ${x.seen?'':'unseen'}" onclick="openMsg(${x.uid})">${esc(x.from)}<br>${esc(x.subject)}<div class="small">${x.date?new Date(x.date).toLocaleString():''}</div></div>`).join('')||'Empty'});
+function render(m,actions,att){const body=m.html?`<iframe sandbox srcdoc="${esc(m.html)}"></iframe>`:`<pre style="white-space:pre-wrap">${esc(m.text)}</pre>`;
+ $('view').innerHTML=`${actions}<h3>${esc(m.subject)}</h3><div class="small">From ${esc(m.from)}<br>To ${esc(m.to)}<br>${m.date?new Date(m.date).toLocaleString():''}</div>${m.attachments.length?'<div class="small">Attachments: '+m.attachments.map((a,i)=>'<a href="'+esc(att+i)+'">'+esc(a.filename)+'</a>').join(', ')+'</div>':''}${body}`}
+const openMsg=guard(async uid=>{const m=await api(`/api/accounts/${acc}/message?folder=${encodeURIComponent(folder)}&uid=${uid}`);cur={uid,m};
+ render(m,`<button onclick="archive(${uid})">📦 Archive (save local copy)</button> <label><input type="checkbox" id="mv" style="width:auto"> also move to server Archive folder</label> <button onclick="reply()">Reply</button><hr>`,`/api/accounts/${acc}/attachment?folder=${encodeURIComponent(folder)}&uid=${uid}&index=`)});
+const archive=guard(async uid=>{const r=await api(`/api/accounts/${acc}/archive`,{method:'POST',body:{folder,uid,moveOnServer:$('mv').checked}});alert('Saved: '+r.file+(r.moved?'\nMoved to '+r.moved:''));if(r.moved)openFolder(folder)});
+const showArchive=guard(async()=>{const f=await api('/api/archive');$('list').innerHTML=f.map(x=>`<div class="item" onclick="openLocal(this.dataset.f)" data-f="${esc(x)}">${esc(x)}</div>`).join('')||'No archived mail yet'});
+const openLocal=guard(async f=>render(await api('/api/archive/view?file='+encodeURIComponent(f)),'','/api/archive/attachment?file='+encodeURIComponent(f)+'&index='));
+function compose(to='',subject='',irt=''){if(!acc)return alert('Select an account');$('view').innerHTML=`<input id="to" placeholder="To" value="${esc(to)}"><input id="sub" placeholder="Subject" value="${esc(subject)}"><textarea id="body" rows="15"></textarea><input type="hidden" id="irt" value="${esc(irt)}"><button onclick="send()">Send</button>`}
+function reply(){const m=cur.m;compose(m.from,/^re:/i.test(m.subject)?m.subject:'Re: '+m.subject,m.messageId||'')}
+const send=guard(async()=>{await api(`/api/accounts/${acc}/send`,{method:'POST',body:{to:$('to').value,subject:$('sub').value,text:$('body').value,inReplyTo:$('irt').value||undefined}});alert('Sent');$('view').textContent=''});
+loadAccs();
+</script></body></html>
